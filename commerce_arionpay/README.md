@@ -8,7 +8,7 @@ For Drupal 10.3 / 11 with Commerce 2.40+ or 3.x, PHP 8.1+. Tested on Drupal 11 w
 
 With Composer (once the module is published on drupal.org): `composer require drupal/commerce_arionpay`, then enable **Commerce ArionPay**.
 
-From the zip: unzip `commerce_arionpay-1.0.0.zip` into `web/modules/contrib/` (it brings its own copy of the ArionPay PHP library), then enable **Commerce ArionPay** in *Extend*.
+From the zip: unzip `commerce_arionpay-1.0.1.zip` into `web/modules/contrib/` (it brings its own copy of the ArionPay PHP library), then enable **Commerce ArionPay** in *Extend*.
 
 ## Set up
 
@@ -51,3 +51,7 @@ $config['commerce_payment.commerce_payment_gateway.arionpay']['configuration']['
 - Refunds are made from your own wallet; then record the refund on the order by hand.
 - The module sends ArionPay the order number, amount, currency and store name. It does not send the customer's name or email.
 - Details are in *Reports > Recent log messages* (type `commerce_arionpay`). Keys are never logged.
+
+## Changes
+
+- **1.0.1** (security): a TEST invoice, which anyone can pay with pretend money, no longer marks an order paid once the gateway is in live mode, even an order placed while it was still in test mode (by webhook or when the customer comes back from the payment page). Also: in test mode, payments of test invoices are confirmed by the webhook again. Since ArionPay 2.0.78 their webhooks carry `"test": true`, and the gateway took them for "Send test webhook" events and ignored them.

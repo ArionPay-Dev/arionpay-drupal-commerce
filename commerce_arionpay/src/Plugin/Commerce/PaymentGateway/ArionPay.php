@@ -166,13 +166,14 @@ class ArionPay extends OffsitePaymentGatewayBase {
         }
         $read = ['status' => 'missing'];
       }
-      if ($read['status'] === 'paid') {
-        $this->recordPaid($order, $read, 'signed read at checkout');
+      if ($read['status'] === 'paid' && $this->recordPaid($order, $read, 'signed read at checkout') !== 'test_in_live') {
         return NULL;
       }
       $expires = isset($read['raw']['expiresAt']) ? strtotime((string) $read['raw']['expiresAt']) : 0;
       $open = in_array($read['status'], self::OPEN, TRUE) || ($read['status'] === 'new' && ($expires === 0 || $expires > time() + 300));
-      if ($open && ($data['amount'] ?? '') === $money && ($data['currency'] ?? '') === $currency && !empty($data['url'])) {
+      // Used again only in the mode it was made in: after the switch to live mode a test invoice is never shown again.
+      $sameMode = (bool) ($read['test'] ?? $test) === $test;
+      if ($open && $sameMode && ($data['amount'] ?? '') === $money && ($data['currency'] ?? '') === $currency && !empty($data['url'])) {
         return $data['url'];
       }
       $attempt++;
@@ -253,7 +254,9 @@ class ArionPay extends OffsitePaymentGatewayBase {
       $this->logger()->warning('Webhook refused: @m', ['@m' => $e->getMessage()]);
       return new JsonResponse(['error' => 'invalid signature'], 401);
     }
-    if (Webhook::isTestEvent($event)) {
+    // "Send test webhook" events (ids evt_test_... and inv_test_...) never touch an order. Not the top-level "test" flag:
+    // since ArionPay 2.0.78 real events of test invoices carry it too, and in test mode those still pay the order.
+    if (str_starts_with((string) $event['id'], 'evt_test_') || str_starts_with((string) ($event['data']['invoice']['id'] ?? ''), 'inv_test_')) {
       $this->logger()->info('Verified ArionPay test webhook received (@t). Nothing changed.', ['@t' => $event['type']]);
       return new JsonResponse(['received' => TRUE, 'test' => TRUE]);
     }
@@ -261,6 +264,12 @@ class ArionPay extends OffsitePaymentGatewayBase {
     $meta = (array) ($invoice['metadata'] ?? []);
     if (empty($meta['drupal_order_id']) || ($meta['drupal_site'] ?? '') !== self::siteId()) {
       return new JsonResponse(['received' => TRUE, 'ignored' => 'not an order of this site']);
+    }
+    if (!empty($invoice['test']) && !$this->isTest()) {
+      // A test invoice paid with pretend money while the gateway is live: nothing is recorded. Answered as received
+      // (not an error ArionPay would retry for 3 days), noted in the log.
+      $this->logger()->warning('ArionPay invoice @i is a TEST invoice (paid with pretend money, no real payment) and this gateway is now in live mode, so it was NOT recorded.', ['@i' => $invoice['id']]);
+      return new JsonResponse(['received' => TRUE, 'ignored' => 'test_invoice_in_live_mode']);
     }
     if ((bool) ($invoice['test'] ?? FALSE) !== $this->isTest()) {
       $this->logger()->warning('Invoice @i refused: test/live mode differs from the gateway.', ['@i' => $invoice['id']]);
@@ -292,7 +301,7 @@ class ArionPay extends OffsitePaymentGatewayBase {
 
   /**
    * Record a paid ArionPay invoice as one completed payment. Safe to call many times (the invoice id is the payment's
-   * remote id). Returns recorded | duplicate | mismatch | wrong_gateway.
+   * remote id). Returns recorded | duplicate | mismatch | wrong_gateway | test_in_live.
    */
   private function recordPaid(OrderInterface $order, array $invoice, string $source): string {
     $meta = (array) ($invoice['metadata'] ?? []);
@@ -304,6 +313,12 @@ class ArionPay extends OffsitePaymentGatewayBase {
     if (!$gateway || $gateway->id() !== $this->parentEntity->id()) {
       $this->logger()->error('Order @o does not use this ArionPay gateway. NOT recorded.', ['@o' => $order->id()]);
       return 'wrong_gateway';
+    }
+    if (!empty($invoice['test']) && !$this->isTest()) {
+      // Anyone can pay a test invoice with pretend money on its checkout page: in live mode it never pays an order,
+      // even one placed while the gateway was still in test mode (webhook, return page and checkout read alike).
+      $this->logger()->warning('ArionPay invoice @i is a TEST invoice (paid with pretend money, no real payment) and this gateway is now in live mode, so order @o was NOT paid.', ['@i' => $invoice['id'], '@o' => $order->id()]);
+      return 'test_in_live';
     }
     $paid = is_numeric($invoice['amountFiat'] ?? NULL) ? self::money($invoice['amountFiat']) : '';
     $currency = strtoupper((string) ($invoice['currency'] ?? ''));
@@ -351,7 +366,7 @@ class ArionPay extends OffsitePaymentGatewayBase {
     $base = (string) $this->configuration['base_url'];
     return new Client((string) $this->configuration['api_key'], (string) $this->configuration['api_secret'], [
       'baseUrl' => $base !== '' ? $base : Client::DEFAULT_BASE_URL,
-      'appInfo' => 'drupal/' . \Drupal::VERSION . ' commerce_arionpay/1.0.0',
+      'appInfo' => 'drupal/' . \Drupal::VERSION . ' commerce_arionpay/1.0.1',
     ]);
   }
 
